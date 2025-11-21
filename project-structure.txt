@@ -1,0 +1,10 @@
+foodshed_app/
+  app.py                     # Streamlit UI
+  quickstats_client.py       # NASS API + retries
+  db.py                      # DuckDB connection + helpers
+  tables/
+    __init__.py
+    base_table.py            # Common table abstractions
+    foodshed_farm_totals.py  # THIS data table (v1)
+  summaries.py               # Deterministic + AI summary hooks (stubbed)
+  requirements.txt

@@ -1,0 +1,36 @@
+# This keeps your repo clean and avoids committing secrets / binaries.
+
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+*.so
+
+# Virtual environment
+venv/
+.env
+.venv/
+
+# DuckDB database
+foodshed.duckdb
+*.duckdb
+
+# Streamlit
+.streamlit/
+
+# Jupyter / notebooks
+.ipynb_checkpoints/
+
+# macOS
+.DS_Store
+
+# Logs
+*.log
+
+# VSCode / editors (even if you don't use them, safe to ignore)
+.vscode/
+.idea/
+
+# Local config
+*.local.*
