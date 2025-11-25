@@ -85,18 +85,8 @@ metrics: Dict[str, MetricDefinition] = {
         label="Land in farms - acres",
         unit="acres",
         part="land_use",
-        is_derived=False,
-        base_params={
-            "source_desc": "CENSUS",
-            "sector_desc": "ECONOMICS",
-            "group_desc": "FARMS & LAND & ASSETS",
-            # Depending on your working setup, you may need to tweak commodity_desc.
-            # This is a common pattern:
-            "commodity_desc": "ALL LAND",
-            "short_desc": "LAND IN FARMS - ACRES",
-            "domain_desc": "TOTAL",
-            "agg_level_desc": "COUNTY",
-        },
+        is_derived=True,
+        base_params=None,
     ),
     "land_cropland_acres": MetricDefinition(
         metric_id="land_cropland_acres",
@@ -106,9 +96,6 @@ metrics: Dict[str, MetricDefinition] = {
         is_derived=False,
         base_params={
             "source_desc": "CENSUS",
-            "sector_desc": "ECONOMICS",
-            "group_desc": "AG LAND",
-            "commodity_desc": "AG LAND",
             "short_desc": "AG LAND, CROPLAND - ACRES",
             "domain_desc": "TOTAL",
             "agg_level_desc": "COUNTY",
@@ -122,10 +109,7 @@ metrics: Dict[str, MetricDefinition] = {
         is_derived=False,
         base_params={
             "source_desc": "CENSUS",
-            "sector_desc": "ECONOMICS",
-            "group_desc": "AG LAND",
-            "commodity_desc": "AG LAND",
-            "short_desc": "AG LAND, PASTURELAND - ACRES",
+            "short_desc": "AG LAND, PASTURELAND, (EXCL CROPLAND & WOODLAND) - ACRES",
             "domain_desc": "TOTAL",
             "agg_level_desc": "COUNTY",
         },
@@ -138,14 +122,25 @@ metrics: Dict[str, MetricDefinition] = {
         is_derived=False,
         base_params={
             "source_desc": "CENSUS",
-            "sector_desc": "ECONOMICS",
-            "group_desc": "AG LAND",
-            "commodity_desc": "AG LAND",
             "short_desc": "AG LAND, WOODLAND - ACRES",
             "domain_desc": "TOTAL",
             "agg_level_desc": "COUNTY",
         },
     ),
+    "land_other_acres": MetricDefinition(
+        metric_id="land_other_acres",
+        label="AG land - other acres",
+        unit="acres",
+        part="land_use",
+        is_derived=False,
+        base_params={
+            "source_desc": "CENSUS",
+            "short_desc": "AG LAND, (EXCL CROPLAND & PASTURELAND & WOODLAND) - ACRES",
+            "domain_desc": "TOTAL",
+            "agg_level_desc": "COUNTY",
+        },
+    ),
+
 
     # Land use derived metrics
     "pct_land_cropland": MetricDefinition(
@@ -165,6 +160,13 @@ metrics: Dict[str, MetricDefinition] = {
     "pct_land_woodland": MetricDefinition(
         metric_id="pct_land_woodland",
         label="% of land in farms that is woodland",
+        unit="percent",
+        part="land_use",
+        is_derived=True,
+    ),
+    "pct_land_other": MetricDefinition(
+        metric_id="pct_land_other",
+        label="% of land in farms that is other",
         unit="percent",
         part="land_use",
         is_derived=True,
@@ -327,8 +329,9 @@ def _compute_derived_metrics(df_base: pd.DataFrame) -> pd.DataFrame:
 
       - Total sales (crops + livestock)
       - Ag products sold - total sales (crops + livestock)
-      - % sales from crops, % sales from animals
+      - % sales from crops, % sales from livestock
       - Avg sales per farm (total sales / operations)
+      - Land in farms (alias for acres operated)
       - % of land in farms that is cropland / pastureland / woodland
     """
     if df_base.empty:
@@ -355,7 +358,7 @@ def _compute_derived_metrics(df_base: pd.DataFrame) -> pd.DataFrame:
             "year": int(row["year"]),
         }
 
-        # Helper to add a derived row
+        # Helper to add a derived row with pretty value_raw formatting
         def add(metric_id: str, value: float | None):
             m = metrics[metric_id]
 
@@ -363,9 +366,7 @@ def _compute_derived_metrics(df_base: pd.DataFrame) -> pd.DataFrame:
                 value_raw = None
                 value_numeric = None
             else:
-                # Keep numeric as-is for calculations
                 value_numeric = value
-                # Make a pretty display string: commas, no decimals
                 try:
                     value_raw = f"{value:,.0f}"
                 except Exception:
@@ -403,7 +404,7 @@ def _compute_derived_metrics(df_base: pd.DataFrame) -> pd.DataFrame:
             # 2) Ag products sold - total sales (treat as same total)
             add("sales_ag_products_total", total_sales)
 
-            # 3) % crops / animals (if we have nonzero total)
+            # 3) % crops / livestock
             if total_sales > 0:
                 pct_crops = (crop_sales / total_sales) * 100 if pd.notna(crop_sales) else None
                 pct_animals = (animal_sales / total_sales) * 100 if pd.notna(animal_sales) else None
@@ -419,24 +420,31 @@ def _compute_derived_metrics(df_base: pd.DataFrame) -> pd.DataFrame:
                 avg_sales = total_sales / num_ops
             add("avg_sales_per_farm", avg_sales)
 
-        else:
-            # If we don't have any total_sales, we can't compute these;
-            # they will remain absent for this county-year.
-            pass
-
         # --- Land use derived metrics ---------------------------------------
-        land_total = row.get("land_in_farms_acres")
+        # Use farm_acres_operated as "Land in farms - acres"
+        land_total = row.get("farm_acres_operated")
+
+        # Also expose that as a Land Use metric for readability
+        if pd.notna(land_total):
+            add("land_in_farms_acres", land_total)
+
         land_cropland = row.get("land_cropland_acres")
         land_pasture = row.get("land_pastureland_acres")
         land_woodland = row.get("land_woodland_acres")
+        land_other = row.get("land_other_acres")
+
 
         if pd.notna(land_total) and land_total > 0:
             pct_cropland = (land_cropland / land_total) * 100 if pd.notna(land_cropland) else None
             pct_pasture = (land_pasture / land_total) * 100 if pd.notna(land_pasture) else None
             pct_woodland = (land_woodland / land_total) * 100 if pd.notna(land_woodland) else None
+            pct_other = (land_other / land_total) * 100 if pd.notna(land_other) else None
 
             add("pct_land_cropland", pct_cropland)
             add("pct_land_pastureland", pct_pasture)
             add("pct_land_woodland", pct_woodland)
+            add("pct_land_other", pct_other)
+
 
     return pd.DataFrame(derived_rows)
+
