@@ -209,12 +209,18 @@ metrics: Dict[str, MetricDefinition] = {
     # Part 4: Total Ag Products Sold
     "sales_ag_products_total": MetricDefinition(
         metric_id="sales_ag_products_total",
-        label="Ag products sold - total sales (crops + livestock)",
+        label="Market value of ag products sold",
         unit="$",
         part="ag_products",
-        is_derived=True,
-        base_params=None,
+        is_derived=False,
+        base_params={
+            "source_desc": "CENSUS",
+            "short_desc": "COMMODITY TOTALS - SALES, MEASURED IN $",
+            "domain_desc": "TOTAL",
+            "agg_level_desc": "COUNTY",
+        },
     ),
+
 
     # Derived metrics (no base_params)
     "sales_total_crops_animals": MetricDefinition(
@@ -240,11 +246,31 @@ metrics: Dict[str, MetricDefinition] = {
     ),
     "avg_sales_per_farm": MetricDefinition(
         metric_id="avg_sales_per_farm",
-        label="Average sales per farm (Ag products sold / operations)",
+        label="Average sales per farm",
         unit="$ / operation",
         part="ag_products",
-        is_derived=True,
+        is_derived=False,
+        base_params={
+            "source_desc": "CENSUS",
+            "short_desc": "COMMODITY TOTALS - SALES, MEASURED IN $ / OPERATION",
+            "domain_desc": "TOTAL",
+            "agg_level_desc": "COUNTY",
+        },
     ),
+    "operations_with_sales": MetricDefinition(
+        metric_id="operations_with_sales",
+        label="Operations with sales",
+        unit="operations",
+        part="ag_products",
+        is_derived=False,
+        base_params={
+            "source_desc": "CENSUS",
+            "short_desc": "COMMODITY TOTALS - OPERATIONS WITH SALES",
+            "domain_desc": "TOTAL",
+            "agg_level_desc": "COUNTY",
+        },
+    ),
+
 }
 
 
@@ -439,44 +465,41 @@ def _compute_derived_metrics(df_base: pd.DataFrame) -> pd.DataFrame:
                 }
             )
 
+        # acres_operated = row.get("farm_acres_operated")  # if you use it elsewhere
         # --- Sales-related derived metrics -----------------------------------
-        crop_sales = row.get("sales_crop_totals")
+        crop_sales   = row.get("sales_crop_totals")
         animal_sales = row.get("sales_animal_totals")
-        num_ops = row.get("farm_num_operations")
-        acres_operated = row.get("farm_acres_operated")  # if you use it elsewhere
+        num_ops      = row.get("farm_num_operations")
 
-        # Only compute total sales if we have BOTH crop and livestock values.
-        total_sales = None
+        combined_components = None
         if pd.notna(crop_sales) and pd.notna(animal_sales):
-            total_sales = crop_sales + animal_sales
+            combined_components = crop_sales + animal_sales
 
-        # 1) Total sales (crops + livestock) + Ag products total
-        if total_sales is not None:
-            add("sales_total_crops_animals", total_sales)
-            add("sales_ag_products_total", total_sales)
+        # 1) Total sales (crops + livestock) — derived
+        if combined_components is not None:
+            add("sales_total_crops_animals", combined_components)
         else:
-            msg = "not available (missing crop or livestock sales)"
-            add("sales_total_crops_animals", None, msg_if_none=msg)
-            add("sales_ag_products_total", None, msg_if_none=msg)
+            add(
+                "sales_total_crops_animals",
+                None,
+                msg_if_none="not available (crop or livestock sales suppressed or missing)",
+            )
 
-        # 2) % crops / livestock
-        if total_sales is not None and total_sales > 0:
-            pct_crops = (crop_sales / total_sales) * 100 if pd.notna(crop_sales) else None
-            pct_animals = (animal_sales / total_sales) * 100 if pd.notna(animal_sales) else None
-            add("pct_sales_crops", pct_crops, msg_if_none="not available")
+        # 2) % sales from crops / livestock
+        if (
+            combined_components is not None
+            and combined_components > 0
+            and pd.notna(crop_sales)
+            and pd.notna(animal_sales)
+        ):
+            pct_crops   = (crop_sales   / combined_components) * 100
+            pct_animals = (animal_sales / combined_components) * 100
+            add("pct_sales_crops",   pct_crops,   msg_if_none="not available")
             add("pct_sales_animals", pct_animals, msg_if_none="not available")
         else:
-            msg = "not available (insufficient data to compute shares)"
-            add("pct_sales_crops", None, msg_if_none=msg)
+            msg = "not available (insufficient data to compute sales shares)"
+            add("pct_sales_crops",   None, msg_if_none=msg)
             add("pct_sales_animals", None, msg_if_none=msg)
-
-        # 3) Average sales per farm = total sales / number of operations
-        if total_sales is not None and pd.notna(num_ops) and num_ops > 0:
-            avg_sales = total_sales / num_ops
-            add("avg_sales_per_farm", avg_sales)
-        else:
-            msg = "not available (insufficient data to compute average)"
-            add("avg_sales_per_farm", None, msg_if_none=msg)
 
         # --- Land use derived metrics ---------------------------------------
         land_total = row.get("farm_acres_operated")
