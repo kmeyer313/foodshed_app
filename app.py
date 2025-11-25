@@ -20,11 +20,93 @@ from db import (
 from tables import foodshed_farm_totals, foodshed_production_profile
 from summaries import summarize_today_vs_national, summarize_trend_vs_itself
 
-logging.basicConfig(level=logging.INFO)
+# --- Colored logging setup -----------------------------------------------
+
+class ColorFormatter(logging.Formatter):
+    # Basic ANSI color codes
+    COLORS = {
+        "DEBUG": "\033[36m",   # cyan
+        "INFO": "\033[32m",    # green
+        "WARNING": "\033[33m", # yellow
+        "ERROR": "\033[31m",   # red
+        "CRITICAL": "\033[41m" # red background
+    }
+    RESET = "\033[0m"
+
+    def format(self, record):
+        # Use the base format first
+        msg = super().format(record)
+        color = self.COLORS.get(record.levelname)
+        if color:
+            return f"{color}{msg}{self.RESET}"
+        return msg
+
+handler = logging.StreamHandler()
+handler.setFormatter(ColorFormatter("%(levelname)s:%(name)s:%(message)s"))
+
+root_logger = logging.getLogger()
+root_logger.handlers = [handler]
+root_logger.setLevel(logging.INFO)
+
 logger = logging.getLogger(__name__)
+
+# --- Main App -----------------------------------------------
 
 SUPPORTED_YEARS = [1997, 2002, 2007, 2012, 2017, 2022]
 
+def find_land_use_issues(df: pd.DataFrame, tolerance_ratio: float = 0.01) -> list[str]:
+    """
+    Inspect land-use metrics in df and return a list of human-readable warnings
+    when cropland + pastureland + woodland + other differ from land_in_farms
+    by more than the given tolerance ratio (default 1%).
+    """
+    issues: list[str] = []
+
+    # Only look at land_use part
+    df_land = df[df["part"] == "land_use"].copy()
+    if df_land.empty:
+        return issues
+
+    # Pivot to get each metric_id into its own column
+    pivot = df_land.pivot_table(
+        index=["county_name", "year"],
+        columns="metric_id",
+        values="value_numeric",
+        aggfunc="first",
+    ).reset_index()
+
+    for _, row in pivot.iterrows():
+        county = row["county_name"]
+        year = int(row["year"])
+
+        land_total = row.get("land_in_farms_acres")
+        if pd.isna(land_total) or land_total <= 0:
+            continue
+
+        land_cropland = row.get("land_cropland_acres")
+        land_pasture = row.get("land_pastureland_acres")
+        land_woodland = row.get("land_woodland_acres")
+        land_other = row.get("land_other_acres")
+
+        imported_sum = sum(
+            v for v in [land_cropland, land_pasture, land_woodland, land_other]
+            if pd.notna(v)
+        )
+
+        if pd.isna(imported_sum):
+            continue
+
+        diff = abs(imported_sum - land_total)
+        tolerance = land_total * tolerance_ratio
+
+        if diff > tolerance:
+            issues.append(
+                f"{county} {year}: AG land components sum to {imported_sum:,.0f} acres, "
+                f"but land in farms (acres operated) is {land_total:,.0f} "
+                f"(difference {diff:,.0f} acres, > {tolerance_ratio*100:.1f}%)."
+            )
+
+    return issues
 
 # ---------------------------------------------------------------------------
 # Table registry
@@ -171,6 +253,23 @@ def main():
     else:
         st.warning("No sections selected; showing all parts.")
         # if user deselects all, show everything; do nothing to df_all
+
+    # -----------------------------------------------------------------------
+    # Surface land-use reconciliation issues in the UI
+    # -----------------------------------------------------------------------
+    land_use_issues = find_land_use_issues(df_all)
+
+    if land_use_issues:
+        # Show a concise warning with the first few issues
+        st.warning(
+            "Some land-use categories do not fully reconcile with total land in farms "
+            "(acres operated) for the selected counties/years."
+        )
+        # Show up to 5 detailed lines
+        for line in land_use_issues[:5]:
+            st.write(f"- {line}")
+        if len(land_use_issues) > 5:
+            st.write(f"...and {len(land_use_issues) - 5} more.")
 
     # -----------------------------------------------------------------------
     # Main results table

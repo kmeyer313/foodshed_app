@@ -70,9 +70,9 @@ metrics: Dict[str, MetricDefinition] = {
         is_derived=False,
         base_params={
             "source_desc": "CENSUS",
-            "sector_desc": "ECONOMICS",
-            "group_desc": "FARMS & LAND & ASSETS",
-            "commodity_desc": "FARM OPERATIONS",
+            # "sector_desc": "ECONOMICS",
+            # "group_desc": "FARMS & LAND & ASSETS",
+            # "commodity_desc": "FARM OPERATIONS",
             "short_desc": "FARM OPERATIONS - AREA OPERATED, MEASURED IN ACRES / OPERATION",
             "domain_desc": "TOTAL",
             "agg_level_desc": "COUNTY",
@@ -314,6 +314,58 @@ def fetch_and_build(
 
     df_base = pd.DataFrame(all_rows)
 
+    # ------------------------------------------------------------------
+    # Ensure we don't silently drop metrics when QuickStats returns no
+    # rows (e.g., farm_area_per_operation in 1997).
+    # For every (county, year) and every base metric, if there is no
+    # row at all, add a placeholder: "no data available".
+    # ------------------------------------------------------------------
+    base_metric_ids = [
+        m.metric_id
+        for m in metrics.values()
+        if not m.is_derived
+    ]
+
+    loc_cols = ["state_name", "state_alpha", "county_name", "county_ansi", "year"]
+    if not df_base.empty:
+        combos = df_base[loc_cols].drop_duplicates()
+    else:
+        combos = pd.DataFrame(columns=loc_cols)
+
+    placeholder_rows: list[dict] = []
+
+    for _, loc in combos.iterrows():
+        for metric_id in base_metric_ids:
+            # Does this metric already have at least one row for this
+            # county-year?
+            mask = (
+                (df_base["metric_id"] == metric_id)
+                & (df_base["state_name"] == loc["state_name"])
+                & (df_base["county_name"] == loc["county_name"])
+                & (df_base["year"] == loc["year"])
+            )
+            if mask.any():
+                continue
+
+            m = metrics[metric_id]
+            placeholder_rows.append(
+                {
+                    **loc.to_dict(),
+                    "metric_id": m.metric_id,
+                    "metric_label": m.label,
+                    "part": m.part,
+                    "is_derived": m.is_derived,
+                    "unit": m.unit,
+                    "value_raw": "no data available",
+                    "value_numeric": None,
+                    "source": "missing",
+                }
+            )
+
+    if placeholder_rows:
+        df_placeholders = pd.DataFrame(placeholder_rows)
+        df_base = pd.concat([df_base, df_placeholders], ignore_index=True)
+
     if df_base.empty:
         return df_base
 
@@ -359,12 +411,13 @@ def _compute_derived_metrics(df_base: pd.DataFrame) -> pd.DataFrame:
         }
 
         # Helper to add a derived row with pretty value_raw formatting
-        def add(metric_id: str, value: float | None):
+        def add(metric_id: str, value: float | None, msg_if_none: str | None = None):
             m = metrics[metric_id]
 
             if value is None:
-                value_raw = None
                 value_numeric = None
+                # If no numeric value, provide a meaningful message instead of blank
+                value_raw = msg_if_none or "not available"
             else:
                 value_numeric = value
                 try:
@@ -390,61 +443,96 @@ def _compute_derived_metrics(df_base: pd.DataFrame) -> pd.DataFrame:
         crop_sales = row.get("sales_crop_totals")
         animal_sales = row.get("sales_animal_totals")
         num_ops = row.get("farm_num_operations")
+        acres_operated = row.get("farm_acres_operated")  # if you use it elsewhere
 
+        # Only compute total sales if we have BOTH crop and livestock values.
         total_sales = None
-        if pd.notna(crop_sales) or pd.notna(animal_sales):
-            cs = crop_sales if pd.notna(crop_sales) else 0.0
-            as_ = animal_sales if pd.notna(animal_sales) else 0.0
-            total_sales = cs + as_
+        if pd.notna(crop_sales) and pd.notna(animal_sales):
+            total_sales = crop_sales + animal_sales
 
+        # 1) Total sales (crops + livestock) + Ag products total
         if total_sales is not None:
-            # 1) Total sales (crops + livestock)
             add("sales_total_crops_animals", total_sales)
-
-            # 2) Ag products sold - total sales (treat as same total)
             add("sales_ag_products_total", total_sales)
+        else:
+            msg = "not available (missing crop or livestock sales)"
+            add("sales_total_crops_animals", None, msg_if_none=msg)
+            add("sales_ag_products_total", None, msg_if_none=msg)
 
-            # 3) % crops / livestock
-            if total_sales > 0:
-                pct_crops = (crop_sales / total_sales) * 100 if pd.notna(crop_sales) else None
-                pct_animals = (animal_sales / total_sales) * 100 if pd.notna(animal_sales) else None
-            else:
-                pct_crops = pct_animals = None
+        # 2) % crops / livestock
+        if total_sales is not None and total_sales > 0:
+            pct_crops = (crop_sales / total_sales) * 100 if pd.notna(crop_sales) else None
+            pct_animals = (animal_sales / total_sales) * 100 if pd.notna(animal_sales) else None
+            add("pct_sales_crops", pct_crops, msg_if_none="not available")
+            add("pct_sales_animals", pct_animals, msg_if_none="not available")
+        else:
+            msg = "not available (insufficient data to compute shares)"
+            add("pct_sales_crops", None, msg_if_none=msg)
+            add("pct_sales_animals", None, msg_if_none=msg)
 
-            add("pct_sales_crops", pct_crops)
-            add("pct_sales_animals", pct_animals)
-
-            # 4) Average sales per farm = total sales / number of operations
-            avg_sales = None
-            if pd.notna(num_ops) and num_ops > 0:
-                avg_sales = total_sales / num_ops
+        # 3) Average sales per farm = total sales / number of operations
+        if total_sales is not None and pd.notna(num_ops) and num_ops > 0:
+            avg_sales = total_sales / num_ops
             add("avg_sales_per_farm", avg_sales)
+        else:
+            msg = "not available (insufficient data to compute average)"
+            add("avg_sales_per_farm", None, msg_if_none=msg)
 
         # --- Land use derived metrics ---------------------------------------
-        # Use farm_acres_operated as "Land in farms - acres"
         land_total = row.get("farm_acres_operated")
 
-        # Also expose that as a Land Use metric for readability
+        # Always emit land_in_farms_acres
         if pd.notna(land_total):
             add("land_in_farms_acres", land_total)
+        else:
+            add("land_in_farms_acres", None, msg_if_none="not available (missing acres operated)")
 
+        # Get numeric components
         land_cropland = row.get("land_cropland_acres")
-        land_pasture = row.get("land_pastureland_acres")
+        land_pasture  = row.get("land_pastureland_acres")
         land_woodland = row.get("land_woodland_acres")
-        land_other = row.get("land_other_acres")
+        land_other    = row.get("land_other_acres")
 
-
+        # If land_total is numeric, we can attempt both sanity check AND percentage calculation
         if pd.notna(land_total) and land_total > 0:
-            pct_cropland = (land_cropland / land_total) * 100 if pd.notna(land_cropland) else None
-            pct_pasture = (land_pasture / land_total) * 100 if pd.notna(land_pasture) else None
-            pct_woodland = (land_woodland / land_total) * 100 if pd.notna(land_woodland) else None
-            pct_other = (land_other / land_total) * 100 if pd.notna(land_other) else None
 
-            add("pct_land_cropland", pct_cropland)
-            add("pct_land_pastureland", pct_pasture)
-            add("pct_land_woodland", pct_woodland)
-            add("pct_land_other", pct_other)
+            # --- Sanity check ------------------------------------
+            imported_sum = sum(
+                v for v in [land_cropland, land_pasture, land_woodland, land_other]
+                if pd.notna(v)
+            )
 
+            if imported_sum > 0:
+                diff = abs(imported_sum - land_total)
+                tolerance = land_total * 0.01
+
+                if diff > tolerance:
+                    logging.warning(
+                        f"[LAND-USE SANITY CHECK] "
+                        f"{key['county_name']} {key['year']}: "
+                        f"AG LAND components sum to {imported_sum:,.0f} acres, "
+                        f"but land in farms (acres operated) is {land_total:,.0f}. "
+                        f"Difference = {diff:,.0f} acres (>1%)."
+                    )
+
+            # --- Percentages -------------------------------------
+            pct_cropland = (land_cropland / land_total * 100) if pd.notna(land_cropland) else None
+            pct_pasture  = (land_pasture  / land_total * 100) if pd.notna(land_pasture)  else None
+            pct_woodland = (land_woodland / land_total * 100) if pd.notna(land_woodland) else None
+            pct_other    = (land_other    / land_total * 100) if pd.notna(land_other)    else None
+
+            add("pct_land_cropland",    pct_cropland, msg_if_none="not available")
+            add("pct_land_pastureland", pct_pasture,  msg_if_none="not available")
+            add("pct_land_woodland",    pct_woodland, msg_if_none="not available")
+            add("pct_land_other",       pct_other,    msg_if_none="not available")
+
+        else:
+            # Unified fallback for all %
+            msg = "not available (insufficient data to compute land shares)"
+            add("pct_land_cropland",    None, msg_if_none=msg)
+            add("pct_land_pastureland", None, msg_if_none=msg)
+            add("pct_land_woodland",    None, msg_if_none=msg)
+            add("pct_land_other",       None, msg_if_none=msg)
 
     return pd.DataFrame(derived_rows)
 
