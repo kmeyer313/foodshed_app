@@ -306,10 +306,10 @@ def main():
             subset=["value_numeric"],
             formatter="{:,.0f}".format,
         )
-        st.dataframe(styled, use_container_width=True)
+        st.dataframe(styled, width="stretch")
     except Exception:
         # Fallback in case of any weird type issues
-        st.dataframe(df_display, use_container_width=True)
+        st.dataframe(df_display, width="stretch")
 
     # Export CSV
     csv = df_display.to_csv(index=False)
@@ -337,7 +337,7 @@ def main():
         pretty_part = part.replace("_", " ").title()
 
         with st.expander(pretty_part, expanded=False):
-            st.dataframe(df_part, use_container_width=True)
+            st.dataframe(df_part, width="stretch")
 
     # -----------------------------------------------------------------------
     # Summaries (currently only for Foodshed Farm Totals)
