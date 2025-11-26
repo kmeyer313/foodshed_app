@@ -349,7 +349,7 @@ def fetch_and_build(
     base_metric_ids = [
         m.metric_id
         for m in metrics.values()
-        if not m.is_derived
+        if (not m.is_derived) and m.metric_id != "farm_area_per_operation"
     ]
 
     loc_cols = ["state_name", "state_alpha", "county_name", "county_ansi", "year"]
@@ -437,12 +437,16 @@ def _compute_derived_metrics(df_base: pd.DataFrame) -> pd.DataFrame:
         }
 
         # Helper to add a derived row with pretty value_raw formatting
-        def add(metric_id: str, value: float | None, msg_if_none: str | None = None):
+        def add(
+            metric_id: str,
+            value: float | None,
+            msg_if_none: str | None = None,
+            source: str = "derived",
+        ):
             m = metrics[metric_id]
 
             if value is None:
                 value_numeric = None
-                # If no numeric value, provide a meaningful message instead of blank
                 value_raw = msg_if_none or "not available"
             else:
                 value_numeric = value
@@ -461,16 +465,41 @@ def _compute_derived_metrics(df_base: pd.DataFrame) -> pd.DataFrame:
                     "unit": m.unit,
                     "value_raw": value_raw,
                     "value_numeric": value_numeric,
-                    "source": "derived",
+                    "source": source,
                 }
             )
 
-        # acres_operated = row.get("farm_acres_operated")  # if you use it elsewhere
-        # --- Sales-related derived metrics -----------------------------------
+        num_ops      = row.get("farm_num_operations")
+        acres_operated = row.get("farm_acres_operated")  # if you use it elsewhere
         crop_sales   = row.get("sales_crop_totals")
         animal_sales = row.get("sales_animal_totals")
-        num_ops      = row.get("farm_num_operations")
 
+                # --- Fallback for farm_area_per_operation ---------------------------
+        #
+        # If QuickStats did not return "FARM OPERATIONS - AREA OPERATED,
+        # MEASURED IN ACRES / OPERATION" for this county/year (e.g., 1997),
+        # try to derive it from acres_operated / number of operations.
+        #
+        existing_area_per_op = row.get("farm_area_per_operation")
+
+        if pd.isna(existing_area_per_op):
+            fallback_value = None
+            msg = None
+
+            if pd.notna(acres_operated) and pd.notna(num_ops) and num_ops > 0:
+                fallback_value = acres_operated / num_ops
+            else:
+                msg = "not available (insufficient data to compute acres per operation)"
+
+            add(
+                "farm_area_per_operation",
+                fallback_value,
+                msg_if_none=msg,
+                source="derived_fallback",
+            )
+        # If QuickStats DID return a value, we leave it alone and do not add a derived row.
+
+        # --- Sales-related derived metrics -----------------------------------
         combined_components = None
         if pd.notna(crop_sales) and pd.notna(animal_sales):
             combined_components = crop_sales + animal_sales
@@ -500,6 +529,7 @@ def _compute_derived_metrics(df_base: pd.DataFrame) -> pd.DataFrame:
             msg = "not available (insufficient data to compute sales shares)"
             add("pct_sales_crops",   None, msg_if_none=msg)
             add("pct_sales_animals", None, msg_if_none=msg)
+
 
         # --- Land use derived metrics ---------------------------------------
         land_total = row.get("farm_acres_operated")
